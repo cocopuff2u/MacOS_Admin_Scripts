@@ -28,7 +28,7 @@
 #   Parameter 8 Label:   Extra Installomator options (optional)
 #   Parameter 9 Label:   Installomator version (main, release, or a version like 10.8)
 #   Parameter 10 Label:  Window style and/or position (mini, toast, card, hud)
-#   Parameter 11 Label:  Show app version in the status text (show or hide)
+#   Parameter 11 Label:  App name for the license prompt (blank = no prompt)
 #
 #   When you add this script to a policy, fill the parameters like this (blank = the default):
 #     $4  Labels        REQUIRED. One Installomator label, or several separated by spaces.
@@ -50,7 +50,14 @@
 #                       styles:    mini · toast · card · hud      (or 1 · 2 · 3 · 4)
 #                       positions: bottomright · bottomleft · bottomcenter · topright · topleft · topcenter · center
 #                       examples:  card      toast      mini topleft      hud topcenter
-#     $11 Version       blank = hide  ("Downloading...")   · show  ("v1.2.4 Downloading...")
+#     $11 License prompt  blank = no prompt, install straight away.
+#                       An app name = before anything installs, the user sees ACKNOWLEDGE_MESSAGE with the
+#                       name filled in, as a card in the center of the screen (ACKNOWLEDGE_WINDOW):
+#                         "Google Chrome may require a license, and personal licenses aren't permitted.
+#                          Do you still want to proceed with the install?"     [Cancel]  [Continue]
+#                       Continue installs; Cancel (or no answer within ACKNOWLEDGE_TIMEOUT) installs nothing.
+#                       example:  Google Chrome
+#                       (show / hide here still set SHOW_VERSION, as in 1.1 — it's a setting below now)
 #
 #   selfservice = your Jamf Self Service branding image (Jamf Pro > Self Service > Branding, cached on
 #                 the Mac for the logged-in user), else the Self Service / Self Service+ app icon.
@@ -65,6 +72,7 @@
 # Exit codes: 0 = every label installed or was already up to date. Otherwise Installomator's exit code
 #             for the last label that failed (so the policy shows as failed in Jamf).
 #             1 = Installomator couldn't be downloaded and there's no local copy.
+#             ACKNOWLEDGE_CANCEL_EXIT (default 0) = the user cancelled the $11 license prompt, or didn't answer.
 #             95/96/97/98 = bad $9 value / no label in $4 / not run as root / macOS older than 11.
 #
 # https://github.com/cocopuff2u
@@ -86,6 +94,10 @@
 #                The window opts out of App Nap and only reads new lines from the command file.
 #                When an open app has to quit first, the install continues ~2s after it has quit instead of
 #                after Installomator's fixed 30-second wait (still waits up to 30s for a slow app). - @cocopuff2u
+# 1.2 12/04/26 - $11 is now a license prompt: give it an app name and, before anything installs, the user
+#                must click Continue on "<app> may require a license…" (ACKNOWLEDGE_MESSAGE), shown as a
+#                card in the center of the screen (ACKNOWLEDGE_WINDOW). Cancel (or no answer in time) installs nothing. Showing the app version moved to the
+#                SHOW_VERSION setting ($11 = show / hide still works). - @cocopuff2u
 #
 ####################################################################################################
 
@@ -117,10 +129,23 @@ WINDOW_STYLE="mini"
 WINDOW_POSITION=""                   # ($10) blank = the style's own spot; or bottomright, bottomleft,
                                      # bottomcenter, topright, topleft, topcenter, center
 DEFAULT_ICON="/System/Applications/App Store.app"   # ($6) icon when $6 is blank
-SHOW_VERSION=false                   # ($11) true = "v1.2.4 Downloading...", false = "Downloading..."
+SHOW_VERSION=false                   # true = "v1.2.4 Downloading...", false = "Downloading..."
 BAR_COLOR="accent"                   # accent     = the user's macOS accent color
                                      # "#0056D2"  = one color for light and dark mode
                                      # "#0056D2/#4C9AFF" = light-mode color / dark-mode color
+
+# LICENSE PROMPT ($11) ------------------------------------------------------
+# When $11 has an app name, the user must click Continue before anything installs. %APP% = that name.
+ACKNOWLEDGE_TITLE="Install %APP%?"
+ACKNOWLEDGE_MESSAGE="%APP% may require a license, and personal licenses aren't permitted. Do you still want to proceed with the install?"
+ACKNOWLEDGE_OK_BUTTON="Continue"
+ACKNOWLEDGE_CANCEL_BUTTON="Cancel"
+ACKNOWLEDGE_WINDOW="card center"     # style and/or position for the prompt (like $10);
+                                     # blank = the same as the progress window
+ACKNOWLEDGE_TIMEOUT=300              # seconds to wait for an answer; no answer = cancel. 0 = wait forever
+ACKNOWLEDGE_CANCEL_EXIT=0            # exit code when the user cancels: 0 = policy shows as completed,
+                                     # 1 (or any number) = shows as failed, so a retry can run it again
+ACKNOWLEDGE_NO_USER="install"        # nobody logged in to ask: install = install anyway, skip = don't
 
 # LOGGING -------------------------------------------------------------------
 CONSOLE_LOG="summary"                # summary = each step, Installomator's key lines and a result per label
@@ -135,7 +160,7 @@ emulate -L zsh
 setopt no_nomatch null_glob extended_glob
 autoload -Uz is-at-least
 
-SCRIPT_VERSION="1.1"
+SCRIPT_VERSION="1.2"
 INSTALLOMATOR="$INSTALLOMATOR_DIR/Installomator.sh"
 SOURCE_FILE="$INSTALLOMATOR_DIR/.source"   # remembers which version is installed: "release 10.10" or "main"
 
@@ -155,7 +180,11 @@ for w in ${=${10:l}}; do
   esac
 done
 case "${WINDOW_STYLE:l}" in (1|mini) WINDOW_STYLE=mini ;; (2|toast) WINDOW_STYLE=toast ;; (3|card) WINDOW_STYLE=card ;; (4|5|hud) WINDOW_STYLE=hud ;; (*) badWindowWord+=" $WINDOW_STYLE"; WINDOW_STYLE=mini ;; esac
-case "${11:l}" in (show|true|yes|1) SHOW_VERSION=true ;; (hide|false|no|0) SHOW_VERSION=false ;; esac
+# $11: the app name for the license prompt. show / hide still set SHOW_VERSION, as $11 did in 1.1.
+case "${11:l}" in
+  (show|true|yes|1) SHOW_VERSION=true ;; (hide|false|no|0) SHOW_VERSION=false ;;
+  (*) ackApp="$11" ;;
+esac
 
 # BAR_COLOR -> "accent", "RRGGBB" or "RRGGBB/RRGGBB" for the window (#RGB is expanded; bad values = accent)
 hex6() { local h="${1#\#}"; [[ "$h" == [[:xdigit:]](#c3) ]] && h="${h[1]}${h[1]}${h[2]}${h[2]}${h[3]}${h[3]}"
@@ -248,6 +277,7 @@ log "Labels:         ${labels[*]}"
 log "User:           ${consoleUser:-nobody logged in — no window}"
 log "Installomator:  $INSTALLOMATOR_VERSION"
 log "Options:        ${installOpts[*]:-none}"
+log "License prompt: ${ackApp:-none}"
 log "Window style:   $WINDOW_STYLE${WINDOW_POSITION:+ ($WINDOW_POSITION)}"
 [[ -n "$badWindowWord" ]] && log "Window:         didn't recognise '${badWindowWord# }' — use mini, toast, card, hud and/or a position like topright."
 [[ -n "$barColorWarning" ]] && log "$barColorWarning"
@@ -476,6 +506,122 @@ start_ui() {
 }
 
 
+# --- License prompt ($11) ----------------------------------------------------
+# A window built like the progress window (same styles, icon and overlay) with Cancel and Continue
+# (Return / Esc). ACKNOWLEDGE_WINDOW picks its style/position: a centered card by default. Prints ok, cancel or timeout.
+ACK_SCRIPT="$SCRATCH/acknowledge.js"
+write_ack() {
+  cat > "$ACK_SCRIPT" <<'JXA'
+ObjC.import('Cocoa');
+function isOk(o){ return !!o && !(typeof o.isNil==='function' && o.isNil()); }
+function loadImg(p){
+ if(!p) return null; var i=null, isDir=Ref();
+ if(p.indexOf('sf:')==0) i=$.NSImage.imageWithSystemSymbolNameAccessibilityDescription(p.slice(3),'');
+ else if($.NSFileManager.defaultManager.fileExistsAtPathIsDirectory(p,isDir) && isDir[0]) i=$.NSWorkspace.sharedWorkspace.iconForFile(p);
+ else i=$.NSImage.alloc.initWithContentsOfFile(p);
+ return isOk(i)?i:null; }
+function run(argv){
+ var TITLE=argv[0], TEXT=argv[1], ICON=argv[2], OVL=argv[3], POS=(argv[4]||'').toLowerCase(), STYLE=(argv[5]||'mini'),
+     OKB=argv[6]||'Continue', CANB=argv[7]||'Cancel', TO=parseInt(argv[8]||'0',10)||0;
+ var app=$.NSApplication.sharedApplication; app.setActivationPolicy(1);   // no Dock icon
+ // Same styles, sizes and spots as the progress window; the height fits the text.
+ //   IX icon x · IS icon size · TX/TW text x/width · ts/bs title/body font size · P padding
+ var L={ mini:{W:540, IX:20, IS:80, TX:118, TW:402, ts:14, bs:12, P:20, ovl:0.45, pos:'bottomright'},
+         toast:{W:380, IX:14, IS:40, TX:64, TW:300, ts:13, bs:11, P:14, ovl:0.45, pos:'topright'},
+         card:{W:340, IS:72, TX:20, TW:300, ts:16, bs:12, P:22, ovl:0.42, pos:'center', card:true},
+         hud:{W:380, IX:18, IS:44, TX:76, TW:282, ts:14, bs:12, P:18, ovl:0.45, pos:'bottomcenter', hud:true} };
+ var S=L[STYLE]||L.mini, W=S.W, P=S.P, M=20, AL=S.card?1:0; if(!POS) POS=S.pos;
+ function label(text,size,weight,color){ var t=$.NSTextField.wrappingLabelWithString(text);
+  t.font=$.NSFont.systemFontOfSizeWeight(size,weight); t.textColor=color; t.alignment=AL; t.selectable=false; return t; }
+ function fit(t){ return Math.ceil(t.cell.cellSizeForBounds($.NSMakeRect(0,0,S.TW,2000)).height); }
+ var tl=label(TITLE,S.ts,$.NSFontWeightSemibold,$.NSColor.labelColor), th=fit(tl);
+ var bl=label(TEXT,S.bs,$.NSFontWeightRegular,$.NSColor.secondaryLabelColor), bh=fit(bl);
+ // Buttons: the default one in the accent colour (Return), Cancel answers to Esc
+ if(!$.IPAck){ ObjC.registerSubclass({name:'IPAck',superclass:'NSObject',methods:{
+  'ok:':{types:['void',['id']],implementation:function(s){ $.NSApplication.sharedApplication.stopModalWithCode(1000); }},
+  'cancel:':{types:['void',['id']],implementation:function(s){ $.NSApplication.sharedApplication.stopModalWithCode(1001); }},
+  'timeout:':{types:['void',['id']],implementation:function(s){ $.NSApplication.sharedApplication.abortModal; }}}}); }
+ var tg=$.IPAck.alloc.init;
+ var ok=$.NSButton.buttonWithTitleTargetAction(OKB,tg,'ok:'); ok.keyEquivalent='\r';
+ var cn=$.NSButton.buttonWithTitleTargetAction(CANB,tg,'cancel:'); cn.keyEquivalent='\u001b';
+ var BH=Number(ok.fittingSize.height), ow=Math.max(84,Number(ok.fittingSize.width)), cw=Math.max(84,Number(cn.fittingSize.width));
+ // Lay out from the bottom up: padding · buttons · gap · body · gap · title (· gap · icon) · padding
+ var yB=P, yBody=yB+BH+14, yT=yBody+bh+4, H;
+ if(S.card){ H=yT+th+14+S.IS+P; }
+ else { H=Math.max(yT+th+P, P+S.IS+P); }
+ var win=$.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0,0,W,H),(1<<0)|(1<<15),2,false);
+ win.titlebarAppearsTransparent=true; win.titleVisibility=1;
+ [0,1,2].forEach(function(b){ var x=win.standardWindowButton(b); if(isOk(x)) x.hidden=true; });
+ win.movableByWindowBackground=true;
+ win.level=$.NSFloatingWindowLevel; win.collectionBehavior=(1<<0)|(1<<8);
+ win.releasedWhenClosed=false;
+ var cv=win.contentView;
+ if(S.hud){
+  win.opaque=false; win.backgroundColor=$.NSColor.clearColor; win.hasShadow=true;
+  var fx=$.NSVisualEffectView.alloc.initWithFrame($.NSMakeRect(0,0,W,H)); fx.material=13; fx.blendingMode=0; fx.state=1;
+  fx.wantsLayer=true; fx.layer.cornerRadius=16; fx.layer.masksToBounds=true; cv.addSubview(fx); cv=fx; }
+ // Icon + overlay: at the top left, or centred at the top of the card
+ var IS=S.IS, IX=S.card?(W-IS)/2:S.IX, IY=H-P-IS;
+ var iv=$.NSImageView.alloc.initWithFrame($.NSMakeRect(IX,IY,IS,IS)); iv.imageScaling=3; cv.addSubview(iv);
+ var img=loadImg(ICON)||loadImg('/System/Applications/App Store.app')||loadImg('/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns');
+ if(img) iv.image=img;
+ var OS=IS*S.ovl, ov=$.NSImageView.alloc.initWithFrame($.NSMakeRect(IX+IS-OS*0.75,IY-OS*0.2,OS,OS)); ov.imageScaling=3; cv.addSubview(ov);
+ var oimg=loadImg(OVL); if(oimg) ov.image=oimg;
+ // Text: next to the icon, top-aligned with it when the text is short; under the icon on the card
+ if(!S.card && yT+th < IY+IS){ var up=IY+IS-(yT+th); yT+=up; yBody+=up; }
+ tl.frame=$.NSMakeRect(S.TX,yT,S.TW,th); bl.frame=$.NSMakeRect(S.TX,yBody,S.TW,bh); cv.addSubview(tl); cv.addSubview(bl);
+ if(S.card){ var bw=(W-2*P-10)/2; cn.frame=$.NSMakeRect(P,yB,bw,BH); ok.frame=$.NSMakeRect(P+bw+10,yB,bw,BH); }
+ else { var R=S.TX+S.TW; ok.frame=$.NSMakeRect(R-ow,yB,ow,BH); cn.frame=$.NSMakeRect(R-ow-10-cw,yB,cw,BH); }
+ cv.addSubview(cn); cv.addSubview(ok); win.defaultButtonCell=ok.cell;
+ // Same spot as the progress window that follows it
+ var vf=$.NSScreen.mainScreen.visibleFrame, x0=vf.origin.x, y0=vf.origin.y, vw=vf.size.width, vh=vf.size.height;
+ var x = POS.indexOf('left')>=0 ? x0+M : POS.indexOf('right')>=0 ? x0+vw-W-M : x0+(vw-W)/2;
+ var y = POS.indexOf('top')>=0 ? y0+vh-H-M : POS.indexOf('bottom')>=0 ? y0+M : y0+(vh-H)/2;
+ win.setFrameOrigin($.NSMakePoint(x,y));
+ if(TO>0){   // no answer in time = cancel
+  var tm=$.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(TO,tg,'timeout:',null,false);
+  $.NSRunLoop.currentRunLoop.addTimerForMode(tm,$.NSModalPanelRunLoopMode); }
+ app.activateIgnoringOtherApps(true); win.makeKeyAndOrderFront(null);
+ var r=Number(app.runModalForWindow(win)); win.orderOut(null);
+ return r==1000?'ok':(r==-1001?'timeout':'cancel');
+}
+JXA
+  chmod 644 "$ACK_SCRIPT"
+}
+
+# acknowledge — returns 0 to go ahead with the install, 1 to stop
+acknowledge() {
+  local answer tok='%APP%' title body w ackStyle="$WINDOW_STYLE" ackPos="$WINDOW_POSITION"
+  [[ -z "$ackApp" ]] && return 0
+  if [[ -z "$consoleUID" ]]; then
+    if [[ "${ACKNOWLEDGE_NO_USER:l}" == skip ]]; then log "License prompt: nobody logged in to ask — not installing (ACKNOWLEDGE_NO_USER=skip)."; return 1; fi
+    log "License prompt: nobody logged in to ask — installing anyway."; return 0
+  fi
+  if [[ -n "$ACKNOWLEDGE_WINDOW" ]]; then   # its own style/position instead of the progress window's
+    ackPos=""
+    for w in ${=${ACKNOWLEDGE_WINDOW:l}}; do
+      case "$w" in
+        (1|mini) ackStyle=mini ;; (2|toast) ackStyle=toast ;; (3|card) ackStyle=card ;; (4|5|hud) ackStyle=hud ;;
+        ((top|bottom)(left|right|center)|center) ackPos="$w" ;;
+      esac
+    done
+  fi
+  title="${ACKNOWLEDGE_TITLE//$tok/$ackApp}"; body="${ACKNOWLEDGE_MESSAGE//$tok/$ackApp}"
+  write_ack
+  log "License prompt: asking $consoleUser…"
+  answer=$(launchctl asuser "$consoleUID" sudo -u "$consoleUser" \
+    osascript -l JavaScript "$ACK_SCRIPT" "$title" "$body" "$iconFile" "$overlayFile" "$ackPos" "$ackStyle" \
+      "$ACKNOWLEDGE_OK_BUTTON" "$ACKNOWLEDGE_CANCEL_BUTTON" "$ACKNOWLEDGE_TIMEOUT" 2>/dev/null)
+  case "$answer" in
+    ok)      log "License prompt: $consoleUser clicked \"$ACKNOWLEDGE_OK_BUTTON\"."; return 0 ;;
+    cancel)  log "License prompt: $consoleUser clicked \"$ACKNOWLEDGE_CANCEL_BUTTON\"." ;;
+    timeout) log "License prompt: no answer in ${ACKNOWLEDGE_TIMEOUT}s." ;;
+    *)       log "License prompt: the window couldn't be shown." ;;
+  esac
+  return 1
+}
+
+
 # --- Local Installomator (App Auto-Patch style) -------------------------------
 local_version() { [[ -f "$INSTALLOMATOR" ]] && awk -F'"' '/^VERSION="/{print $2; exit}' "$INSTALLOMATOR"; }
 local_source() {   # "main", "release 10.10", or "" — copies from 1.0 (no .source file) were releases
@@ -658,6 +804,11 @@ label_result() {   # $1 = Installomator exit code -> one line describing what ha
 
 # --- Main ---------------------------------------------------------------------
 firstMessage="${message:-Installing ${labels[1]}…}"
+if ! acknowledge; then
+  print -r -- "-------------------------------- Summary --------------------------------"
+  log "Cancelled — nothing installed. Exit $ACKNOWLEDGE_CANCEL_EXIT"
+  exit $ACKNOWLEDGE_CANCEL_EXIT
+fi
 start_ui "$firstMessage"
 
 if ! prepare_installomator; then

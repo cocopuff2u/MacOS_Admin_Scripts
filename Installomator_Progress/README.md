@@ -13,6 +13,7 @@ It's **one script** that replaces the usual three-script setup, **00 - Prepare S
 - **Your icons**: any app, image, URL, SF Symbol or your Jamf Self Service branding, with an optional small logo on the corner. If an icon can't be loaded, the App Store icon is used.
 - **Your bar color**: the user's accent color by default, or your own, with a separate shade for dark mode.
 - **Light and dark mode**: follows the user's setting, even if they switch during an install.
+- **Optional license prompt**: put an app name in Parameter 11 and the user has to click Continue on "Google Chrome may require a license, and personal licenses aren't permitted…" before anything installs. It shows as a card in the center of the screen. Cancel (or no answer) installs nothing.
 - **Several apps in one policy**: list several labels and they install one after another.
 - **A clean policy log**: the key steps, Installomator's important lines and one result per app (`Installed 1.2.4`, `Updated 1.1 → 1.2.4`, `Already up to date`, `FAILED (error 1: …)`), then a summary. Installomator's full log is still in `/var/log/Installomator.log`.
 - **Failures show in Jamf**: the script exits with Installomator's error code, so a failed install shows as failed.
@@ -64,7 +65,7 @@ Shown with the sample logo ([`images/sample_logo.png`](images/sample_logo.png), 
 | 8 | `Extra Installomator options (optional)` |
 | 9 | `Installomator version (main, release, or a version like 10.8)` |
 | 10 | `Window style and/or position (mini, toast, card, hud)` |
-| 11 | `Show app version in the status text (show or hide)` |
+| 11 | `App name for the license prompt (blank = no prompt)` |
 
 3. Add the script to a **Policy** and fill in the parameters. Only Parameter 4 is required.
 
@@ -77,7 +78,7 @@ Shown with the sample logo ([`images/sample_logo.png`](images/sample_logo.png), 
 | **8** Options | `NOTIFY=silent` | `INSTALL=force` · `BLOCKING_PROCESS_ACTION=prompt_user` · `DEBUG=1` |
 | **9** Installomator | `main` | `release` · `10.8` |
 | **10** Window | `mini`, bottom right | `toast` · `card` · `hud` · `mini topleft` · `card topright` |
-| **11** Version | `hide` (`Downloading...`) | `show` (`v1.2.4 Downloading...`) |
+| **11** License prompt | no prompt | `Google Chrome` |
 
 `selfservice` uses your Jamf Self Service branding image (Jamf Pro > Self Service > Branding), falling back to the Self Service app's icon. Parameter 8 takes any [Installomator option](https://github.com/Installomator/Installomator/wiki) as `VAR=value`.
 
@@ -88,6 +89,7 @@ Example policies:
 | Install Google Chrome from Self Service | `googlechromepkg` | 5 = `Installing Google Chrome…`, 6 = `/Applications/Google Chrome.app`, 10 = `card` |
 | Patch several apps quietly in the corner | `zoom slack microsoftteamsnew` | 10 = `toast` |
 | Reinstall an app that's broken | `googlechromepkg` | 8 = `INSTALL=force` |
+| Install a licensed app, only if the user agrees to the license terms | `googlechromepkg` | 6 = `/Applications/Google Chrome.app`, 11 = `Google Chrome` |
 | Test a label without installing | `googlechromepkg` | 8 = `DEBUG=1` |
 
 ## Window styles
@@ -105,6 +107,22 @@ Positions: `bottomright`, `bottomleft`, `bottomcenter`, `topright`, `topleft`, `
 
 The **%** shows only while there's real progress to report (1–99%), not on Done, busy steps or failures.
 
+## License prompt
+
+When Parameter 11 has an app name, the user sees this before anything installs, as a card in the center of the screen with your icon and overlay:
+
+> **Install Google Chrome?**
+> Google Chrome may require a license, and personal licenses aren't permitted. Do you still want to proceed with the install?
+> &nbsp;&nbsp;&nbsp;&nbsp;`Cancel`&nbsp;&nbsp;`Continue`
+
+- **Continue** (or Return) installs as normal.
+- **Cancel**, Esc, or no answer within `ACKNOWLEDGE_TIMEOUT` (5 minutes by default) installs nothing and exits with `ACKNOWLEDGE_CANCEL_EXIT`.
+- Change the wording with `ACKNOWLEDGE_TITLE` and `ACKNOWLEDGE_MESSAGE`; `%APP%` is replaced with the name from Parameter 11.
+- `ACKNOWLEDGE_WINDOW` (default `card center`) takes a style and/or position like Parameter 10; blank = the same as the progress window.
+- If nobody is logged in, it installs anyway (`ACKNOWLEDGE_NO_USER=skip` to not install).
+
+`ACKNOWLEDGE_CANCEL_EXIT` is `0` by default, so a cancel shows as completed in Jamf (and doesn't show "failed" in Self Service). Set it to `1` if you want cancels to show as failed, e.g. so a policy with retries runs again.
+
 ## Installomator version
 
 | Parameter 9 | Uses | Checked by | Updated |
@@ -117,6 +135,7 @@ The copy is kept in `/Library/Management/Installomator`, with a note of which ve
 
 ## How it works
 
+1. If Parameter 11 has an app name, shows the license prompt first and stops if the user cancels.
 1. Gets Installomator ready (see above) and opens the window in the logged-in user's session. If nobody is logged in, it installs without a window.
 2. Runs Installomator for each label with `DIALOG_CMD_FILE` set to a temporary file. Installomator writes its progress there (`progress: 42`, `progresstext: Downloading...`), and the window reads it four times a second.
 3. Installomator only writes that progress when `/usr/local/bin/dialog` (swiftDialog) exists, so each run uses a temporary copy of Installomator with that one check pointed at `/usr/bin/true`. Your local `Installomator.sh` is never changed.
@@ -136,7 +155,15 @@ At the top of the script:
 | `WINDOW_STYLE` | `mini` | Window style (Parameter 10) |
 | `WINDOW_POSITION` | blank | Blank = the style's own spot (Parameter 10) |
 | `DEFAULT_ICON` | App Store | Icon when Parameter 6 is blank |
-| `SHOW_VERSION` | `false` | Show the app version in the status text (Parameter 11) |
+| `SHOW_VERSION` | `false` | `true` = `v1.2.4 Downloading...` in the status text (Parameter 11 = `show` / `hide` still works) |
+| `ACKNOWLEDGE_TITLE` | `Install %APP%?` | Title of the license prompt; `%APP%` = Parameter 11 |
+| `ACKNOWLEDGE_MESSAGE` | `%APP% may require a license, and personal licenses aren't permitted. Do you still want to proceed with the install?` | Text of the license prompt |
+| `ACKNOWLEDGE_OK_BUTTON` | `Continue` | Button that installs |
+| `ACKNOWLEDGE_CANCEL_BUTTON` | `Cancel` | Button that cancels |
+| `ACKNOWLEDGE_WINDOW` | `card center` | Style and/or position of the license prompt; blank = same as the progress window |
+| `ACKNOWLEDGE_TIMEOUT` | `300` | Seconds to wait for an answer; no answer = cancel. `0` = wait forever |
+| `ACKNOWLEDGE_CANCEL_EXIT` | `0` | Exit code when the user cancels |
+| `ACKNOWLEDGE_NO_USER` | `install` | Nobody logged in: `install` anyway, or `skip` |
 | `BAR_COLOR` | `accent` | `accent` = the user's accent color · `#0056D2` = one color · `#0056D2/#4C9AFF` = light / dark mode |
 | `CONSOLE_LOG` | `summary` | `full` = also every line Installomator prints, in the policy log |
 
@@ -155,5 +182,5 @@ The first three arguments stand in for the ones Jamf passes (mount point, comput
 ## Notes
 
 - Requires macOS 11 or later, run as root (Jamf runs scripts as root).
-- Exit codes: `0` = every label installed or was already up to date. Otherwise Installomator's exit code for the last label that failed. `1` = Installomator couldn't be downloaded and there's no local copy. `95`–`98` = bad Parameter 9, no label, not run as root, macOS too old.
+- Exit codes: `0` = every label installed or was already up to date. Otherwise Installomator's exit code for the last label that failed. `1` = Installomator couldn't be downloaded and there's no local copy. `ACKNOWLEDGE_CANCEL_EXIT` (default `0`) = the user cancelled the Parameter 11 license prompt. `95`–`98` = bad Parameter 9, no label, not run as root, macOS too old.
 - Installomator decides whether to install by comparing the installed version with the latest one. It only checks that they're the same, not which is newer, so a beta newer than the latest release gets replaced. Add `INSTALL=force` to Parameter 8 to always reinstall.
